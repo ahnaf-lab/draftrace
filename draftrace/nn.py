@@ -37,6 +37,10 @@ class Linear:
         self.grads["b"][...] = dout.sum(axis=0)
         return dout @ self.params["W"].T
 
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        """Forward with no backward-pass caching, for cached-decoding steps."""
+        return x @ self.params["W"] + self.params["b"]
+
 
 class LayerNorm:
     def __init__(self, d_model: int):
@@ -66,6 +70,12 @@ class LayerNorm:
         ) / std
         return dx
 
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        mean = x.mean(axis=-1, keepdims=True)
+        var = x.var(axis=-1, keepdims=True)
+        xhat = (x - mean) / np.sqrt(var + EPS)
+        return xhat * self.params["gamma"] + self.params["beta"]
+
 
 class Embedding:
     def __init__(self, vocab_size: int, d_model: int, rng: np.random.Generator):
@@ -81,6 +91,9 @@ class Embedding:
         self.grads["table"][...] = 0.0
         np.add.at(self.grads["table"], self._idx, dout)
         return None  # embedding ids have no upstream gradient
+
+    def apply(self, idx: np.ndarray) -> np.ndarray:
+        return self.params["table"][idx]
 
 
 def relu(x: np.ndarray) -> np.ndarray:
@@ -126,6 +139,9 @@ class MLP:
 
     def modules(self):
         return [self.fc1, self.fc2]
+
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        return self.fc2.apply(relu(self.fc1.apply(x)))
 
 
 class CausalSelfAttention:
@@ -200,6 +216,30 @@ class CausalSelfAttention:
     def modules(self):
         return [self.wq, self.wk, self.wv, self.wo]
 
+    def forward_step(self, x: np.ndarray, cache, layer_idx: int) -> np.ndarray:
+        """Attend one new token against cached history; no backward support.
+
+        ``x`` is shaped ``(1, d_model)``: the normalized input for the single
+        new position. This token's key/value are written into ``cache`` at
+        ``layer_idx`` before attending, so the result is identical to running
+        ``forward`` on the whole prefix and taking its last row.
+        """
+        q = self._split_heads(self.wq.apply(x))
+        k_new = self._split_heads(self.wk.apply(x))
+        v_new = self._split_heads(self.wv.apply(x))
+
+        k, v = cache.append_and_get(layer_idx, k_new, v_new)
+
+        scale = 1.0 / np.sqrt(self.d_head)
+        scores = (q @ k.transpose(0, 2, 1)) * scale
+        shifted = scores - scores.max(axis=-1, keepdims=True)
+        exp = np.exp(shifted)
+        attn = exp / exp.sum(axis=-1, keepdims=True)
+
+        out_heads = attn @ v
+        merged = self._merge_heads(out_heads)
+        return self.wo.apply(merged)
+
 
 class TransformerBlock:
     """Pre-norm transformer block: x += Attn(LN(x)); x += MLP(LN(x))."""
@@ -228,3 +268,9 @@ class TransformerBlock:
 
     def modules(self):
         return [self.ln1, self.attn, self.ln2, self.mlp]
+
+    def forward_step(self, x: np.ndarray, cache, layer_idx: int) -> np.ndarray:
+        """Incremental counterpart to ``forward``, using ``cache`` for attention."""
+        x = x + self.attn.forward_step(self.ln1.apply(x), cache, layer_idx)
+        x = x + self.mlp.apply(self.ln2.apply(x))
+        return x

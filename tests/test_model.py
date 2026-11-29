@@ -41,5 +41,66 @@ class TestModelConfigs(unittest.TestCase):
             model.forward(np.array([0, 1, 2, 3, 4, 5]))
 
 
+class TestKVCacheDecoding(unittest.TestCase):
+    def test_incremental_matches_full_forward(self):
+        config = draft_config(vocab_size=11, max_seq_len=20)
+        model = CharTransformer(config, seed=7)
+        tokens = np.array([1, 2, 3, 4, 5, 6, 7])
+
+        full_logits = model.forward(tokens)
+
+        cache = model.init_cache()
+        step_logits = np.stack([model.forward_step(int(t), cache) for t in tokens])
+
+        np.testing.assert_allclose(full_logits, step_logits, atol=1e-10)
+
+    def test_incremental_matches_full_forward_for_target_config(self):
+        config = target_config(vocab_size=9, max_seq_len=16)
+        model = CharTransformer(config, seed=3)
+        tokens = np.array([0, 3, 5, 2, 8, 1])
+
+        full_logits = model.forward(tokens)
+
+        cache = model.init_cache()
+        step_logits = np.stack([model.forward_step(int(t), cache) for t in tokens])
+
+        np.testing.assert_allclose(full_logits, step_logits, atol=1e-10)
+
+    def test_cache_length_tracks_tokens_consumed(self):
+        config = draft_config(vocab_size=6, max_seq_len=8)
+        model = CharTransformer(config, seed=0)
+        cache = model.init_cache()
+
+        for i, token in enumerate([1, 2, 3]):
+            model.forward_step(token, cache)
+            self.assertEqual(cache.length, i + 1)
+
+    def test_forward_step_raises_past_max_seq_len(self):
+        config = draft_config(vocab_size=6, max_seq_len=2)
+        model = CharTransformer(config, seed=0)
+        cache = model.init_cache()
+        model.forward_step(0, cache)
+        model.forward_step(1, cache)
+        with self.assertRaises(ValueError):
+            model.forward_step(2, cache)
+
+    def test_draft_and_target_use_independent_caches(self):
+        """Both model sizes drive the same incremental decoding API, each
+        with its own cache sized to its own architecture."""
+        draft = CharTransformer(draft_config(vocab_size=7, max_seq_len=8), seed=1)
+        target = CharTransformer(target_config(vocab_size=7, max_seq_len=8), seed=1)
+
+        draft_cache = draft.init_cache()
+        target_cache = target.init_cache()
+
+        for token in [1, 2, 3]:
+            draft.forward_step(token, draft_cache)
+            target.forward_step(token, target_cache)
+
+        self.assertEqual(draft_cache.length, 3)
+        self.assertEqual(target_cache.length, 3)
+        self.assertNotEqual(draft_cache.n_layers, target_cache.n_layers)
+
+
 if __name__ == "__main__":
     unittest.main()

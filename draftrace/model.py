@@ -3,7 +3,15 @@
 Two sizes are provided as presets: DRAFT_CONFIG (fast, shallow) and
 TARGET_CONFIG (larger, more accurate). Speculative decoding (a later
 milestone) proposes tokens with the draft model and verifies them with
-the target model; this milestone only builds and trains both.
+the target model.
+
+Two ways to run a forward pass are provided. ``forward`` recomputes
+attention over a whole sequence at once and supports ``backward``, so it is
+used for training. ``forward_step`` plus a ``KVCache`` from ``init_cache``
+instead consume one new token at a time, reusing cached keys/values from
+every earlier position; this is the incremental decoding path speculative
+decoding will drive, and it works identically for both the draft and the
+target model since both are the same ``CharTransformer`` class.
 """
 from __future__ import annotations
 
@@ -11,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from draftrace.kv_cache import KVCache
 from draftrace.nn import Embedding, LayerNorm, Linear, TransformerBlock
 
 
@@ -99,3 +108,34 @@ class CharTransformer:
             dx = block.backward(dx)
         self.tok_emb.backward(dx)
         self.pos_emb.backward(dx)
+
+    def init_cache(self) -> KVCache:
+        """A fresh, empty KV cache sized for this model's configuration."""
+        return KVCache(
+            n_layers=len(self.blocks),
+            n_heads=self.config.n_heads,
+            d_head=self.config.d_model // self.config.n_heads,
+            max_seq_len=self.config.max_seq_len,
+        )
+
+    def forward_step(self, token_id: int, cache: KVCache) -> np.ndarray:
+        """Consume one new token, growing `cache` by one position.
+
+        Returns logits of shape (vocab_size,) for the position just
+        consumed -- the same row `forward` would produce at that position,
+        but computed by attending only the new token's query against
+        cached keys/values instead of recomputing the whole prefix.
+        """
+        pos = cache.length
+        if pos >= self.config.max_seq_len:
+            raise ValueError(
+                f"sequence length {pos + 1} exceeds max_seq_len {self.config.max_seq_len}"
+            )
+
+        x = self.tok_emb.apply(np.array([token_id])) + self.pos_emb.apply(np.array([pos]))
+        for layer_idx, block in enumerate(self.blocks):
+            x = block.forward_step(x, cache, layer_idx)
+        cache.advance()
+
+        x = self.ln_f.apply(x)
+        return self.lm_head.apply(x)[0]

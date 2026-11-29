@@ -7,13 +7,15 @@ rejected tokens are color-coded live, with a from-scratch KV cache under
 the hood and a benchmark mode reporting real tokens/sec speedup versus
 vanilla decoding.
 
-This milestone builds the two models themselves: a small causal
-char-transformer, implemented and trained entirely with numpy (forward
-pass, manual backward pass, and an Adam optimizer, all hand-written — no
-autodiff framework). A `draft_config` preset and a larger `target_config`
-preset share the same architecture at different sizes, which is what
-speculative decoding (a later milestone) needs: a cheap model to propose
-tokens and an expensive one to verify them.
+The project builds two things so far: a small causal char-transformer,
+implemented and trained entirely with numpy (forward pass, manual backward
+pass, and an Adam optimizer, all hand-written — no autodiff framework), and
+a from-scratch KV cache that lets either size of that model decode one
+token at a time without recomputing attention over the whole prefix every
+step. A `draft_config` preset and a larger `target_config` preset share the
+same architecture at different sizes, which is what speculative decoding
+(a later milestone) needs: a cheap model to propose tokens and an expensive
+one to verify them — both driving the same `forward_step`/`KVCache` API.
 
 ## Install
 
@@ -60,6 +62,10 @@ model = CharTransformer(config, seed=0)
 losses = train_model(model, token_ids, seed=0, steps=100, seq_len=15)
 
 logits = model.forward(token_ids[:8])  # (8, vocab_size)
+
+# Equivalent, but one token at a time, reusing cached attention state:
+cache = model.init_cache()
+step_logits = np.stack([model.forward_step(int(t), cache) for t in token_ids[:8]])
 ```
 
 Run the test suite:
@@ -81,6 +87,21 @@ hand-verified beyond what the test suite checks.
   cheap draft model ahead of an expensive target model and verify its
   guesses. See `draft_config` and `target_config` in
   [`draftrace/model.py`](draftrace/model.py).
+- **Inference optimisation (KV cache)** — a from-scratch key/value cache
+  that lets `CharTransformer` decode a sequence one new token at a time,
+  attending each new token only against cached history instead of
+  recomputing attention over the whole prefix from scratch. The same cache
+  class and `forward_step` method serve both the draft and target model
+  sizes. See [`draftrace/kv_cache.py`](draftrace/kv_cache.py)
+  (`KVCache.append_and_get`), `CausalSelfAttention.forward_step` and
+  `TransformerBlock.forward_step` in [`draftrace/nn.py`](draftrace/nn.py),
+  and `CharTransformer.forward_step`/`init_cache` in
+  [`draftrace/model.py`](draftrace/model.py). Correctness — that
+  incremental decoding produces exactly the same logits as a full forward
+  pass — is checked in
+  [`tests/test_model.py`](tests/test_model.py)`::TestKVCacheDecoding` and
+  the cache's own bookkeeping in
+  [`tests/test_kv_cache.py`](tests/test_kv_cache.py).
 - **Model abstraction behind a provider interface** — all model
   consumers depend on `ModelProvider`, never on the numpy transformer
   directly, so the eventual speculative-decoding loop can't care whether
@@ -98,5 +119,5 @@ hand-verified beyond what the test suite checks.
   is fully reproducible. See [`draftrace/train.py`](draftrace/train.py)
   and `tests/test_train.py::test_same_seed_is_fully_deterministic`.
 
-Quantization, the KV cache, batching, and the full speculative decoding
-loop are later milestones and are not implemented yet.
+Quantization, batching, and the full speculative decoding loop are later
+milestones and are not implemented yet.
