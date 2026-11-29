@@ -7,7 +7,7 @@ rejected tokens are color-coded live, with a from-scratch KV cache under
 the hood and a benchmark mode reporting real tokens/sec speedup versus
 vanilla decoding.
 
-The project builds four things so far: a small causal char-transformer,
+The project builds five things so far: a small causal char-transformer,
 implemented and trained entirely with numpy (forward pass, manual backward
 pass, and an Adam optimizer, all hand-written — no autodiff framework); a
 from-scratch KV cache that lets either size of that model decode one token
@@ -15,9 +15,13 @@ at a time without recomputing attention over the whole prefix every step;
 a speculative decoding loop that pairs a cheap `draft_config` model with a
 larger `target_config` model, letting the draft model propose several
 tokens ahead and the target model verify, accept, or reject them in one
-pass, with running acceptance counts tracked for each decoder; and a
+pass, with running acceptance counts tracked for each decoder; a
 step-through terminal UI that advances one verification round per
-keypress, color-coding accepted, corrected, and bonus tokens live.
+keypress, color-coding accepted, corrected, and bonus tokens live; and a
+benchmark mode that runs both plain one-token-at-a-time decoding and
+speculative decoding from the same prompt and the same trained weights,
+timing each with real wall-clock measurements and reporting tokens/sec and
+the resulting speedup.
 
 ## Install
 
@@ -98,6 +102,27 @@ proposal was accepted. Press `q` to quit.
 python -m draftrace.tui
 ```
 
+Or run benchmark mode: it decodes the same prompt to the same length twice
+from the same trained weights, once with plain one-token-at-a-time decoding
+and once with speculative decoding, timing both with real wall-clock
+measurements and printing tokens/sec for each plus the resulting speedup:
+
+```bash
+python -m draftrace.benchmark
+```
+
+```
+vanilla:      60 tokens in 0.0337s -> 1778.0 tok/s (60 target calls)
+speculative:  60 tokens in 0.0346s -> 1735.3 tok/s (29 target calls, k=4, acceptance=0.29)
+speedup: 0.98x
+```
+
+(Exact numbers vary by machine and run; on these tiny toy-sized models the
+per-call python/numpy overhead can rival or exceed the compute saved by
+skipping target-model calls, so the measured speedup is not always above
+1x — see `## What this demonstrates` below for why that's still a faithful
+benchmark result rather than a bug.)
+
 Run the test suite:
 
 ```bash
@@ -112,6 +137,21 @@ hand-verified beyond what the test suite checks.
 
 ## What this demonstrates
 
+- **Benchmark mode** — a report that runs plain one-token-at-a-time
+  ("vanilla") decoding and speculative decoding from the same prompt and
+  the same trained weights, times each with real wall-clock measurements,
+  and prints tokens/sec for both plus the resulting speedup. Both
+  strategies are timed calling only `ModelProvider.logits` on the target
+  model, so the comparison isolates exactly what speculative decoding
+  changes: vanilla pays one target-model call per generated token, while
+  speculative decoding pays one call per *round* (up to `k` accepted
+  tokens plus a bonus token per round), so fewer target-model calls are
+  needed for the same output whenever the draft model's guesses are often
+  right. See `vanilla_generate`, `speculative_generate`, and
+  `run_benchmark` in [`draftrace/benchmark.py`](draftrace/benchmark.py),
+  exercised with a deterministic fake provider in
+  [`tests/test_benchmark.py`](tests/test_benchmark.py). Run it with
+  `python -m draftrace.benchmark`.
 - **Step-through terminal UI** — a keypress-driven loop that calls
   `SpeculativeDecoder.step` exactly once per keypress and renders the
   growing sequence with accepted, corrected, and bonus tokens tagged
@@ -167,5 +207,4 @@ hand-verified beyond what the test suite checks.
   is fully reproducible. See [`draftrace/train.py`](draftrace/train.py)
   and `tests/test_train.py::test_same_seed_is_fully_deterministic`.
 
-Quantization, batching, and the tokens/sec benchmark mode are later
-milestones and are not implemented yet.
+Quantization and batching are not implemented in this project.
