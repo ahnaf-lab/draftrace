@@ -7,15 +7,17 @@ rejected tokens are color-coded live, with a from-scratch KV cache under
 the hood and a benchmark mode reporting real tokens/sec speedup versus
 vanilla decoding.
 
-The project builds three things so far: a small causal char-transformer,
+The project builds four things so far: a small causal char-transformer,
 implemented and trained entirely with numpy (forward pass, manual backward
 pass, and an Adam optimizer, all hand-written — no autodiff framework); a
 from-scratch KV cache that lets either size of that model decode one token
 at a time without recomputing attention over the whole prefix every step;
-and a speculative decoding loop that pairs a cheap `draft_config` model
-with a larger `target_config` model, letting the draft model propose
-several tokens ahead and the target model verify, accept, or reject them
-in one pass, with running acceptance counts tracked for each decoder.
+a speculative decoding loop that pairs a cheap `draft_config` model with a
+larger `target_config` model, letting the draft model propose several
+tokens ahead and the target model verify, accept, or reject them in one
+pass, with running acceptance counts tracked for each decoder; and a
+step-through terminal UI that advances one verification round per
+keypress, color-coding accepted, corrected, and bonus tokens live.
 
 ## Install
 
@@ -86,6 +88,16 @@ tokens, history = decoder.generate(token_ids[:8], max_new_tokens=12)
 print(decoder.acceptance_rate)  # fraction of drafted tokens the target kept
 ```
 
+Or step through speculative decoding interactively in a terminal: each
+press of space or enter runs one propose-and-verify round, extending the
+on-screen text with accepted tokens in green, the target's correction in
+red when the draft was wrong, and a bonus token in yellow when every
+proposal was accepted. Press `q` to quit.
+
+```bash
+python -m draftrace.tui
+```
+
 Run the test suite:
 
 ```bash
@@ -100,6 +112,17 @@ hand-verified beyond what the test suite checks.
 
 ## What this demonstrates
 
+- **Step-through terminal UI** — a keypress-driven loop that calls
+  `SpeculativeDecoder.step` exactly once per keypress and renders the
+  growing sequence with accepted, corrected, and bonus tokens tagged
+  separately so a curses front end can color-code them live. The
+  keypress-independent part — advancing one round, building the tagged
+  token list, deciding when generation is finished — lives in
+  `SteppingSession` in [`draftrace/tui.py`](draftrace/tui.py) and is
+  exercised without a terminal in
+  [`tests/test_tui.py`](tests/test_tui.py); `run`/`main` in the same file
+  are the thin curses loop that reads a key and paints what
+  `SteppingSession` reports. Run it with `python -m draftrace.tui`.
 - **Inference optimisation (speculative decoding)** — a draft model
   proposes up to `k` tokens ahead, then a single target-model pass checks
   every proposal at once: a run of agreement is accepted for free, the
@@ -144,5 +167,5 @@ hand-verified beyond what the test suite checks.
   is fully reproducible. See [`draftrace/train.py`](draftrace/train.py)
   and `tests/test_train.py::test_same_seed_is_fully_deterministic`.
 
-Quantization, batching, the interactive terminal UI, and the tokens/sec
-benchmark mode are later milestones and are not implemented yet.
+Quantization, batching, and the tokens/sec benchmark mode are later
+milestones and are not implemented yet.
