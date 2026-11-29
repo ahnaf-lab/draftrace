@@ -7,15 +7,15 @@ rejected tokens are color-coded live, with a from-scratch KV cache under
 the hood and a benchmark mode reporting real tokens/sec speedup versus
 vanilla decoding.
 
-The project builds two things so far: a small causal char-transformer,
+The project builds three things so far: a small causal char-transformer,
 implemented and trained entirely with numpy (forward pass, manual backward
-pass, and an Adam optimizer, all hand-written — no autodiff framework), and
-a from-scratch KV cache that lets either size of that model decode one
-token at a time without recomputing attention over the whole prefix every
-step. A `draft_config` preset and a larger `target_config` preset share the
-same architecture at different sizes, which is what speculative decoding
-(a later milestone) needs: a cheap model to propose tokens and an expensive
-one to verify them — both driving the same `forward_step`/`KVCache` API.
+pass, and an Adam optimizer, all hand-written — no autodiff framework); a
+from-scratch KV cache that lets either size of that model decode one token
+at a time without recomputing attention over the whole prefix every step;
+and a speculative decoding loop that pairs a cheap `draft_config` model
+with a larger `target_config` model, letting the draft model propose
+several tokens ahead and the target model verify, accept, or reject them
+in one pass, with running acceptance counts tracked for each decoder.
 
 ## Install
 
@@ -68,6 +68,24 @@ cache = model.init_cache()
 step_logits = np.stack([model.forward_step(int(t), cache) for t in token_ids[:8]])
 ```
 
+Or run speculative decoding: a draft model proposes a few tokens ahead, a
+target model verifies them in one pass, and mismatches fall back to the
+target's own choice:
+
+```python
+from draftrace.model import CharTransformer, draft_config, target_config
+from draftrace.provider import NumpyModelProvider
+from draftrace.spec_decode import SpeculativeDecoder
+
+vocab_size = tokenizer.vocab_size
+draft = NumpyModelProvider(CharTransformer(draft_config(vocab_size), seed=0))
+target = NumpyModelProvider(CharTransformer(target_config(vocab_size), seed=0))
+
+decoder = SpeculativeDecoder(draft, target, k=4)
+tokens, history = decoder.generate(token_ids[:8], max_new_tokens=12)
+print(decoder.acceptance_rate)  # fraction of drafted tokens the target kept
+```
+
 Run the test suite:
 
 ```bash
@@ -82,10 +100,17 @@ hand-verified beyond what the test suite checks.
 
 ## What this demonstrates
 
-- **Inference optimisation (speculative decoding, foundation)** — two
-  model sizes sharing one architecture, so a later milestone can run a
-  cheap draft model ahead of an expensive target model and verify its
-  guesses. See `draft_config` and `target_config` in
+- **Inference optimisation (speculative decoding)** — a draft model
+  proposes up to `k` tokens ahead, then a single target-model pass checks
+  every proposal at once: a run of agreement is accepted for free, the
+  first disagreement falls back to the target's own token, and full
+  agreement earns one bonus token from the same verification pass.
+  Running accept/reject counts are tracked per decoder. See
+  `SpeculativeDecoder.step` and `.generate` in
+  [`draftrace/spec_decode.py`](draftrace/spec_decode.py), exercised against
+  both matching and disagreeing models in
+  [`tests/test_spec_decode.py`](tests/test_spec_decode.py). The draft and
+  target sizes it pairs come from `draft_config` and `target_config` in
   [`draftrace/model.py`](draftrace/model.py).
 - **Inference optimisation (KV cache)** — a from-scratch key/value cache
   that lets `CharTransformer` decode a sequence one new token at a time,
@@ -103,9 +128,9 @@ hand-verified beyond what the test suite checks.
   the cache's own bookkeeping in
   [`tests/test_kv_cache.py`](tests/test_kv_cache.py).
 - **Model abstraction behind a provider interface** — all model
-  consumers depend on `ModelProvider`, never on the numpy transformer
-  directly, so the eventual speculative-decoding loop can't care whether
-  it's talking to a trained model or a test double. See
+  consumers, including `SpeculativeDecoder`, depend on `ModelProvider`,
+  never on the numpy transformer directly, so the decoding loop can't care
+  whether it's talking to a trained model or a test double. See
   [`draftrace/provider.py`](draftrace/provider.py) (`ModelProvider`,
   `NumpyModelProvider`, and the deterministic `FakeModelProvider` used in
   tests).
@@ -119,5 +144,5 @@ hand-verified beyond what the test suite checks.
   is fully reproducible. See [`draftrace/train.py`](draftrace/train.py)
   and `tests/test_train.py::test_same_seed_is_fully_deterministic`.
 
-Quantization, batching, and the full speculative decoding loop are later
-milestones and are not implemented yet.
+Quantization, batching, the interactive terminal UI, and the tokens/sec
+benchmark mode are later milestones and are not implemented yet.

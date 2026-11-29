@@ -1,4 +1,4 @@
-"""Tiny GPT-style char-transformer, assembled from draftrace.nn modules.
+"""Tiny decoder-only char-transformer, assembled from draftrace.nn modules.
 
 Two sizes are provided as presets: DRAFT_CONFIG (fast, shallow) and
 TARGET_CONFIG (larger, more accurate). Speculative decoding (a later
